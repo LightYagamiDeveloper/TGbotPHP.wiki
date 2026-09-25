@@ -1,310 +1,122 @@
 # Keyboards and Callbacks
 
-Learn how to create interactive keyboards and handle button clicks.
+Telegram has two kinds of keyboards:
 
-## Inline Keyboards
+- **Inline keyboards** are attached to a message. A button sends a callback query to the bot, opens a URL or a Mini App, or starts an inline query.
+- **Reply keyboards** replace the user's keyboard with buttons that send their text as a normal message.
 
-Inline keyboards are buttons that appear directly in the message.
-
-### Creating Inline Keyboards
-
-```php
-$keyboard = $bot->buildKeyboardOfInline([
-    "Button 1" => "callback_data_1",
-    "Button 2" => "callback_data_2",
-    "Button 3" => "callback_data_3",
-]);
-
-$bot->sendMessage(
-    chatId: $chatId,
-    text: "Choose an option:",
-    keyboard: $keyboard
-);
-```
-
-### Handling Button Clicks
+Pass either as `reply_markup`:
 
 ```php
-// If user clicks "Button 1"
-$bot->simpleCallbackResponse("callback_data_1", "You clicked Button 1!");
-
-// With more options
-$bot->simpleCallbackResponse("callback_data_1", [
-    "text" => "Button 1 was clicked!",
-    "photo" => "result.png",
-]);
+$bot->sendMessage($chatId, 'Choose:', replyMarkup: $keyboard);
+$bot->reply($message, 'Choose:', ['reply_markup' => $keyboard]);
 ```
 
-## Link Keyboards
+## Inline keyboards
 
-Buttons that link to URLs.
+### Builder
+
+`InlineKeyboard` builds keyboards row by row:
 
 ```php
-$links = $bot->buildKeyboardOfLinks([
-    "Visit GitHub" => "https://github.com",
-    "Telegram" => "https://telegram.org",
-    "Documentation" => "https://example.com/docs",
-]);
+use TGbotPHP\Utilities\InlineKeyboard;
 
-$bot->sendMessage(
-    chatId: $chatId,
-    text: "Useful links:",
-    keyboard: $links
-);
+$keyboard = InlineKeyboard::make()
+    ->button('✅ Accept', 'order:accept:42')
+    ->button('❌ Refuse', 'order:refuse:42')
+    ->row()
+    ->url('Open the shop', 'https://example.com/shop')
+    ->row()
+    ->webApp('Pay in the app', 'https://example.com/app')
+    ->switchInline('Share', 'order 42');
 ```
 
-## Merging Keyboards
+| Method | Button |
+|---|---|
+| `button($text, $callbackData)` | Sends a callback query with `$callbackData` (at most 64 bytes) |
+| `url($text, $url)` | Opens a URL |
+| `webApp($text, $url)` | Opens a Mini App |
+| `switchInline($text, $query, $currentChat)` | Starts an inline query, in another chat or in the current one |
+| `copyText($text, $copy)` | Copies `$copy` to the clipboard |
+| `pay($text)` | Pay button, for invoices only; it must be the first button |
+| `raw($button)` | Any other [InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton) |
+| `row()` | Starts a new row |
 
-Combine multiple keyboards.
-
-### Two Keyboards
+### Shortcuts
 
 ```php
-$buttons = $bot->buildKeyboardOfInline([
-    "Option A" => "opt_a",
-    "Option B" => "opt_b",
-]);
+use TGbotPHP\Utilities\Keyboard;
 
-$links = $bot->buildKeyboardOfLinks([
-    "Learn More" => "https://example.com",
-]);
-
-$merged = $bot->mergeKeyboards($buttons, $links);
-
-$bot->sendMessage($chatId, "Choose:", keyboard: $merged);
+Keyboard::inline(['Yes' => 'vote:yes', 'No' => 'vote:no']);        // one row
+Keyboard::grid(['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'], 2); // 2 per row
+Keyboard::links(['Docs' => 'https://core.telegram.org/bots/api']);  // URL buttons
+Keyboard::pagination(3, 10, 'page:');                               // « 2 | 3 / 10 | 4 »
 ```
 
-### Multiple Keyboards
+Numeric callback data such as `'123'` is kept as a string: PHP would otherwise turn it into an integer array key.
+
+## Handling button presses
 
 ```php
-$kb1 = $bot->buildKeyboardOfInline(["Start" => "start"]);
-$kb2 = $bot->buildKeyboardOfInline(["Help" => "help"]);
-$kb3 = $bot->buildKeyboardOfLinks(["Docs" => "https://docs.example.com"]);
+use TGbotPHP\Support\Value;
 
-$full = $bot->mergeMultipleKeyboards([$kb1, $kb2, $kb3]);
+$bot->command('list', function (stdClass $message, Bot $bot): void {
+    $bot->reply($message, 'Page 1', ['reply_markup' => Keyboard::pagination(1, 10)]);
+});
 
-$bot->sendMessage($chatId, "Menu:", keyboard: $full);
+$bot->callback('page:*', function (stdClass $callback, Bot $bot, array $matches): void {
+    $page = Value::int($matches[1], 1);
+
+    $bot->answer($callback);
+    $bot->edit($callback, "Page $page", ['reply_markup' => Keyboard::pagination($page, 10)]);
+});
 ```
 
-## Multi-Button Menus
+- `callback()` takes an exact value (`'menu'`), a wildcard (`'page:*'`) or a regular expression (`'/^order:(accept|refuse):(\d+)$/'`). The captured parts are in `$matches`.
+- `answer($callback, $text, $showAlert)` stops the loading indicator on the button, optionally with a notification or an alert. Call it for every callback query.
+- `edit($callback, $text, $options)` edits the message the button belongs to. Pressing the button of the page already shown returns `false` instead of throwing Telegram's "message is not modified" error.
+- To change only the buttons, use `$bot->editMessageReplyMarkup($bot->chatId($callback), $callback->message->message_id, $keyboard)`.
 
-Create structured menus.
+Callback data is sent by the client and can be forged: check that the user may perform the action before doing it.
 
-### Two Columns
+## Reply keyboards
 
 ```php
-$keyboard = [
-    'inline_keyboard' => [
-        [
-            ['text' => 'Button 1', 'callback_data' => 'btn1'],
-            ['text' => 'Button 2', 'callback_data' => 'btn2'],
-        ],
-        [
-            ['text' => 'Button 3', 'callback_data' => 'btn3'],
-            ['text' => 'Button 4', 'callback_data' => 'btn4'],
-        ],
-    ],
-];
+$keyboard = Keyboard::reply([
+    ['📦 My orders', '🛒 Shop'],
+    [['text' => '📍 Send my location', 'request_location' => true]],
+], oneTime: true, placeholder: 'Choose an option');
 
-$bot->sendMessage($chatId, "Menu:", keyboard: $keyboard);
+$bot->reply($message, 'Main menu', ['reply_markup' => $keyboard]);
+
+$bot->hears('📦 My orders', fn(stdClass $message, Bot $bot) => $bot->reply($message, 'You have no orders.'));
 ```
 
-### Navigation Menu
+- Rows contain texts, or [KeyboardButton](https://core.telegram.org/bots/api#keyboardbutton) arrays for buttons that request a contact, a location, a poll, a user or a chat.
+- `Keyboard::remove()` removes the keyboard; `Keyboard::forceReply('Your name')` asks the user to reply to the message.
+
+## Formatting
+
+Messages are sent with `parse_mode: 'HTML'` by default. `Formatter` builds the tags and escapes the text inside them:
 
 ```php
-$mainMenu = $bot->buildKeyboardOfInline([
-    "Start" => "start",
-    "Help" => "help",
-    "Settings" => "settings",
-]);
+use TGbotPHP\Utilities\Formatter;
 
-$backButton = $bot->buildKeyboardOfInline([
-    "← Back" => "back",
-]);
-
-$settingsMenu = $bot->buildKeyboardOfInline([
-    "Language" => "lang",
-    "Theme" => "theme",
-]);
-
-$settingsMenuWithBack = $bot->mergeKeyboards($settingsMenu, $backButton);
-
-// Show main menu
-$bot->commandSimple("/start", [
-    "text" => "Main Menu",
-    "keyboard" => $mainMenu,
-]);
-
-// Show settings menu
-$bot->simpleCallbackResponse("settings", [
-    "text" => "Settings",
-    "keyboard" => $settingsMenuWithBack,
-]);
-
-// Back to main
-$bot->simpleCallbackResponse("back", [
-    "text" => "Main Menu",
-    "keyboard" => $mainMenu,
-]);
+$text = Formatter::bold('Order #42') . "\n"
+    . 'Customer: ' . Formatter::mention($userId, $name) . "\n"
+    . 'Notes: ' . Formatter::escape($notes) . "\n"
+    . Formatter::link('Track the parcel', $trackingUrl) . "\n"
+    . Formatter::pre($json, 'json');
 ```
 
-## Editing Messages
+| Method | Result |
+|---|---|
+| `escape($text)` | Text safe to put in an HTML message |
+| `bold()`, `italic()`, `underline()`, `strike()`, `spoiler()`, `code()` | The text in the matching tag, escaped |
+| `pre($text, $language)` | A code block, with syntax highlighting when a language is given |
+| `quote($text, $expandable)` | A block quote, optionally collapsed |
+| `link($text, $url)` | A link |
+| `mention($userId, $name)` | A mention that works for users without a username |
+| `escapeMarkdownV2($text)` | Text safe for `parseMode: 'MarkdownV2'` |
 
-Replace message content when button is clicked.
-
-### Edit Text
-
-```php
-$keyboard = $bot->buildKeyboardOfInline([
-    "Click me" => "click",
-]);
-
-$bot->commandSimple("/start", [
-    "text" => "Original text",
-    "keyboard" => $keyboard,
-]);
-
-// When button is clicked, edit the message
-$bot->simpleCallbackResponse("click", [
-    "text" => "This message was edited!",
-], edit: true);
-```
-
-### Edit Photo
-
-```php
-$bot->commandSimple("/start", [
-    "text" => "Photo gallery",
-    "photo" => "photo1.jpg",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Next →" => "next_photo",
-    ]),
-]);
-
-$bot->simpleCallbackResponse("next_photo", [
-    "photo" => "photo2.jpg",
-    "text" => "Photo 2",
-], edit: true);
-```
-
-## Sending New Messages
-
-Instead of editing, send a new message.
-
-```php
-$bot->simpleCallbackResponse("button", [
-    "text" => "New message sent!",
-], edit: false); // Create new message
-```
-
-**Use `edit: false` when:**
-- You want to keep the original message
-- Creating a sequence of messages
-- Showing results/progress
-
-**Use `edit: true` (default) when:**
-- You want to replace the menu
-- Saving space in chat
-- Showing loading states
-
-## Callback Data Best Practices
-
-### Simple Data
-
-```php
-$keyboard = $bot->buildKeyboardOfInline([
-    "Yes" => "yes",
-    "No" => "no",
-]);
-```
-
-### JSON Data (if needed)
-
-```php
-$data = json_encode(['action' => 'delete', 'id' => 123]);
-$keyboard = [
-    'inline_keyboard' => [[
-        ['text' => 'Delete', 'callback_data' => $data],
-    ]],
-];
-```
-
-## Advanced Examples
-
-### Confirmation Dialog
-
-```php
-$bot->commandSimple("/delete", [
-    "text" => "Are you sure?",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Yes, delete" => "confirm_delete",
-        "Cancel" => "cancel",
-    ]),
-]);
-
-$bot->simpleCallbackResponse("confirm_delete", [
-    "text" => "Item deleted!",
-]);
-
-$bot->simpleCallbackResponse("cancel", [
-    "text" => "Cancelled",
-]);
-```
-
-### Numbered Menu
-
-```php
-$items = [
-    "Item 1" => "item_1",
-    "Item 2" => "item_2",
-    "Item 3" => "item_3",
-];
-
-$menu = $bot->buildKeyboardOfInline($items);
-
-$bot->commandSimple("/list", [
-    "text" => "Choose an item:",
-    "keyboard" => $menu,
-]);
-
-foreach ($items as $name => $callback) {
-    $bot->simpleCallbackResponse($callback, "You selected: $name");
-}
-```
-
-### Pagination
-
-```php
-class BotPages {
-    private $currentPage = 1;
-    
-    public function showPage($bot, $chatId, $pageNum) {
-        $items = ["Page 1 content", "Page 2 content", "Page 3 content"];
-        $text = $items[$pageNum - 1] ?? "Not found";
-        
-        $keyboard = [
-            'inline_keyboard' => [[
-                $pageNum > 1 ? ['text' => '← Prev', 'callback_data' => "page_" . ($pageNum - 1)] : null,
-                ['text' => "Page $pageNum", 'callback_data' => "page_info"],
-                $pageNum < 3 ? ['text' => 'Next →', 'callback_data' => "page_" . ($pageNum + 1)] : null,
-            ]],
-        ];
-        
-        $keyboard['inline_keyboard'][0] = array_filter($keyboard['inline_keyboard'][0]);
-        
-        $bot->sendMessage($chatId, $text, keyboard: $keyboard);
-    }
-}
-```
-
-## Tips & Tricks
-
-1. **Keep callback data short** - Limited to 64 bytes
-2. **Use descriptive names** - Makes debugging easier
-3. **Clear feedback** - Always respond to callbacks
-4. **Handle errors** - Check if button still exists
-5. **Rate limiting** - Prevent spam clicks with timestamps
-
----
-
-**See also: [API Reference](API-Reference), [Examples](Examples)**
+Always escape what users write: an unescaped `<` makes Telegram reject the whole message.

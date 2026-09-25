@@ -1,438 +1,233 @@
 # Examples
 
-Real-world code examples for common bot use cases.
+Complete bots you can copy. Each one runs with long polling (`$bot->poll()`); replace it with `$bot->handle()` behind a webhook. The repository's [`examples/`](https://github.com/LightYagami28/TGbotPHP/tree/main/examples) directory has two more.
 
-## Basic Echo Bot
-
-Echoes back user messages.
+All examples start the same way:
 
 ```php
 <?php
+
 declare(strict_types=1);
 
-use TGbotPHP\botTG;
+require __DIR__ . '/vendor/autoload.php';
 
-require_once "botlib.php";
+use TGbotPHP\Framework\Bot;
 
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-if ($bot->isPrivate()) {
-    $message = $bot->getTextMessage();
-    if ($message) {
-        $bot->sendMessage(
-            chatId: $bot->getChatId(),
-            text: "You said: $message"
-        );
-    }
-}
-
-http_response_code(200);
+$bot = new Bot(getenv('TELEGRAM_BOT_TOKEN'));
 ```
 
-## Command Handler
-
-Handle multiple commands.
+## Menu with pages
 
 ```php
-<?php
-require_once "botlib.php";
+use TGbotPHP\Support\Value;
+use TGbotPHP\Utilities\Formatter;
+use TGbotPHP\Utilities\Keyboard;
 
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
+$products = ['Coffee', 'Tea', 'Cocoa', 'Juice', 'Water', 'Milk', 'Soda'];
+$perPage = 3;
+$pages = (int) ceil(count($products) / $perPage);
 
-// Define commands
-$commands = [
-    '/start' => 'Start using the bot',
-    '/help' => 'Show help message',
-    '/settings' => 'Open settings',
+$render = function (int $page) use ($products, $perPage): string {
+    $lines = array_slice($products, ($page - 1) * $perPage, $perPage);
+
+    return Formatter::bold("Menu, page $page") . "\n" . implode("\n", array_map(Formatter::escape(...), $lines));
+};
+
+$bot->command('menu', function (stdClass $message, Bot $bot) use ($render, $pages): void {
+    $bot->reply($message, $render(1), ['reply_markup' => Keyboard::pagination(1, $pages, 'menu:')]);
+});
+
+$bot->callback('menu:*', function (stdClass $callback, Bot $bot, array $matches) use ($render, $pages): void {
+    $page = max(1, min($pages, Value::int($matches[1])));
+
+    $bot->answer($callback);
+    $bot->edit($callback, $render($page), ['reply_markup' => Keyboard::pagination($page, $pages, 'menu:')]);
+});
+
+$bot->poll();
+```
+
+## Feedback form
+
+A conversation that asks two questions, then forwards the answers to the owner. With a webhook, replace `ArrayCache` with a `FileCache`.
+
+```php
+use TGbotPHP\Cache\ArrayCache;
+use TGbotPHP\Support\Value;
+use TGbotPHP\Utilities\Formatter;
+use TGbotPHP\Utilities\Keyboard;
+
+$ownerId = (int) getenv('OWNER_CHAT_ID');
+
+$bot->useConversations(new ArrayCache(), ttl: 600);
+
+$bot->command('feedback', function (stdClass $message, Bot $bot): void {
+    $bot->setState($message, 'feedback:rating');
+    $bot->reply($message, 'How would you rate us?', [
+        'reply_markup' => Keyboard::reply([['⭐', '⭐⭐', '⭐⭐⭐']], oneTime: true),
+    ]);
+});
+
+$bot->state('feedback:rating', function (stdClass $message, Bot $bot): void {
+    $bot->setState($message, 'feedback:comment', ['rating' => Value::string($message->text ?? null)]);
+    $bot->reply($message, 'Anything to add?', ['reply_markup' => Keyboard::remove()]);
+});
+
+$bot->state('feedback:comment', function (stdClass $message, Bot $bot, array $data) use ($ownerId): void {
+    $bot->clearState($message);
+
+    $bot->sendMessage($ownerId, sprintf(
+        "New feedback from %s\nRating: %s\n%s",
+        Formatter::mention($message->from->id, $message->from->first_name),
+        Formatter::escape(Value::string($data['rating'])),
+        Formatter::escape(Value::string($message->text ?? null)),
+    ));
+
+    $bot->reply($message, 'Thank you!');
+});
+
+$bot->command('cancel', function (stdClass $message, Bot $bot): void {
+    $bot->clearState($message);
+    $bot->reply($message, 'Cancelled.', ['reply_markup' => Keyboard::remove()]);
+});
+
+$bot->poll();
+```
+
+## Group moderation
+
+Welcomes new members and lets administrators ban a user by replying `/ban` to one of their messages. Add the bot to a group as an administrator with the *Ban users* right.
+
+```php
+use TGbotPHP\Exceptions\ApiException;
+use TGbotPHP\Utilities\Formatter;
+
+$isAdmin = function (Bot $bot, int|string $chatId, int $userId): bool {
+    $status = $bot->getChatMember($chatId, $userId)['status'] ?? null;
+
+    return in_array($status, ['creator', 'administrator'], true);
+};
+
+$bot->onUpdate('chat_member', function (stdClass $update, Bot $bot): void {
+    $wasOut = in_array($update->old_chat_member->status, ['left', 'kicked'], true);
+
+    if ($wasOut && $update->new_chat_member->status === 'member') {
+        $bot->sendMessage($update->chat->id, 'Welcome, ' . Formatter::mention(
+            $update->new_chat_member->user->id,
+            $update->new_chat_member->user->first_name,
+        ) . '!');
+    }
+});
+
+$bot->command('ban', function (stdClass $message, Bot $bot) use ($isAdmin): void {
+    $target = $message->reply_to_message->from ?? null;
+
+    if ($target === null || !$isAdmin($bot, $message->chat->id, $message->from->id)) {
+        return;
+    }
+
+    try {
+        $bot->banChatMember($message->chat->id, $target->id);
+        $bot->reply($message, Formatter::escape($target->first_name) . ' was banned.');
+    } catch (ApiException $e) {
+        $bot->reply($message, 'I could not ban them: ' . Formatter::escape($e->getMessage()));
+    }
+});
+
+// chat_member updates are only sent when asked for
+$bot->poll(allowedUpdates: ['message', 'chat_member']);
+```
+
+## Inline search
+
+Users type `@your_bot php` in any chat and pick a result. Enable inline mode with `/setinline` in @BotFather.
+
+```php
+$docs = [
+    'arrays' => 'https://www.php.net/manual/en/language.types.array.php',
+    'strings' => 'https://www.php.net/manual/en/language.types.string.php',
+    'enums' => 'https://www.php.net/manual/en/language.enumerations.php',
+    'readonly' => 'https://www.php.net/manual/en/language.oop5.properties.php#language.oop5.properties.readonly-properties',
 ];
 
-// Handle /start
-$bot->commandSimple("/start", [
-    "text" => "Welcome! Use /help for commands.",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Help" => "help",
-        "Settings" => "settings",
-    ]),
-]);
+$bot->inlineQuery('*', function (stdClass $query, Bot $bot) use ($docs): void {
+    $term = strtolower(trim($query->query));
+    $results = [];
 
-// Handle /help
-$bot->commandSimple("/help", [
-    "text" => "Available commands:\n" . 
-              implode("\n", array_map(
-                  fn($cmd, $desc) => "$cmd - $desc",
-                  array_keys($commands),
-                  array_values($commands)
-              )),
-]);
-
-// Handle /settings
-$bot->commandSimple("/settings", [
-    "text" => "Settings",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Language" => "lang",
-        "Notifications" => "notify",
-        "← Back" => "back",
-    ]),
-]);
-
-http_response_code(200);
-```
-
-## Interactive Menu
-
-Navigation between menus.
-
-```php
-<?php
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-// Menus
-$mainMenu = $bot->buildKeyboardOfInline([
-    "Profile" => "profile",
-    "Browse" => "browse",
-    "Settings" => "settings",
-]);
-
-$profileMenu = $bot->buildKeyboardOfInline([
-    "View Stats" => "stats",
-    "Edit Info" => "edit",
-    "← Back" => "back",
-]);
-
-$settingsMenu = $bot->buildKeyboardOfInline([
-    "Language" => "lang",
-    "Theme" => "theme",
-    "Notifications" => "notify",
-    "← Back" => "back",
-]);
-
-// Start command
-$bot->commandSimple("/start", [
-    "text" => "Main Menu",
-    "keyboard" => $mainMenu,
-]);
-
-// Profile
-$bot->simpleCallbackResponse("profile", [
-    "text" => "👤 Profile\n\nUser ID: 123456",
-    "keyboard" => $profileMenu,
-]);
-
-// Browse
-$bot->simpleCallbackResponse("browse", [
-    "text" => "📚 Browse Content",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Category 1" => "cat1",
-        "Category 2" => "cat2",
-        "← Back" => "back",
-    ]),
-]);
-
-// Settings
-$bot->simpleCallbackResponse("settings", [
-    "text" => "⚙️ Settings",
-    "keyboard" => $settingsMenu,
-]);
-
-// Back to main
-$bot->simpleCallbackResponse("back", [
-    "text" => "Main Menu",
-    "keyboard" => $mainMenu,
-]);
-
-http_response_code(200);
-```
-
-## Quiz Bot
-
-Interactive quiz with scoring.
-
-```php
-<?php
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-// Quiz questions
-$questions = [
-    'q1' => [
-        'text' => 'What is 2 + 2?',
-        'correct' => 'q1_correct',
-        'wrong' => 'q1_wrong',
-    ],
-    'q2' => [
-        'text' => 'What is the capital of France?',
-        'correct' => 'q2_correct',
-        'wrong' => 'q2_wrong',
-    ],
-];
-
-// Start quiz
-$bot->commandSimple("/quiz", [
-    "text" => "Let's start a quiz! Question 1:",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Begin" => "quiz_start",
-    ]),
-]);
-
-// Question 1
-$bot->simpleCallbackResponse("quiz_start", [
-    "text" => $questions['q1']['text'],
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "4" => "q1_correct",
-        "5" => "q1_wrong",
-    ]),
-]);
-
-// Correct answer
-$bot->simpleCallbackResponse("q1_correct", [
-    "text" => "✅ Correct! You got 1 point.",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Next Question" => "quiz_q2",
-    ]),
-]);
-
-// Wrong answer
-$bot->simpleCallbackResponse("q1_wrong", [
-    "text" => "❌ Wrong! The answer is 4.",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Next Question" => "quiz_q2",
-    ]),
-]);
-
-// Question 2
-$bot->simpleCallbackResponse("quiz_q2", [
-    "text" => $questions['q2']['text'],
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Paris" => "q2_correct",
-        "London" => "q2_wrong",
-    ]),
-]);
-
-// Final score
-$bot->simpleCallbackResponse("q2_correct", [
-    "text" => "✅ Correct! Final score: 2/2 🏆",
-]);
-
-http_response_code(200);
-```
-
-## Photo Gallery
-
-Browse photos with pagination.
-
-```php
-<?php
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-class PhotoGallery {
-    private array $photos = [
-        ['name' => 'photo1.jpg', 'title' => 'Sunset'],
-        ['name' => 'photo2.jpg', 'title' => 'Mountain'],
-        ['name' => 'photo3.jpg', 'title' => 'Ocean'],
-    ];
-    
-    public function showPhoto($bot, $chatId, $index = 0): void {
-        $photo = $this->photos[$index] ?? $this->photos[0];
-        $isFirst = $index === 0;
-        $isLast = $index === count($this->photos) - 1;
-        
-        $buttons = [];
-        if (!$isFirst) {
-            $buttons["← Prev"] = "photo_" . ($index - 1);
-        }
-        $buttons["Info"] = "photo_info_$index";
-        if (!$isLast) {
-            $buttons["Next →"] = "photo_" . ($index + 1);
-        }
-        
-        $bot->sendMessage(
-            chatId: $chatId,
-            text: $photo['title'],
-            photo: $photo['name'],
-            keyboard: $bot->buildKeyboardOfInline($buttons)
-        );
-    }
-}
-
-$gallery = new PhotoGallery();
-
-$bot->commandSimple("/gallery", [
-    "text" => "📸 Photo Gallery",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "View Gallery" => "photo_0",
-    ]),
-]);
-
-$bot->simpleCallbackResponse("photo_0", null);
-// (Handle with custom logic)
-
-http_response_code(200);
-```
-
-## Reminder Bot
-
-Store and send reminders.
-
-```php
-<?php
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-class ReminderBot {
-    private string $remindersFile;
-    
-    public function __construct() {
-        $this->remindersFile = __DIR__ . '/reminders.json';
-        if (!file_exists($this->remindersFile)) {
-            file_put_contents($this->remindersFile, '{}');
+    foreach ($docs as $topic => $url) {
+        if ($term === '' || str_contains($topic, $term)) {
+            $results[] = [
+                'type' => 'article',
+                'id' => $topic,
+                'title' => "PHP $topic",
+                'url' => $url,
+                'input_message_content' => ['message_text' => "PHP manual: $topic\n$url"],
+            ];
         }
     }
-    
-    public function addReminder($userId, $text): void {
-        $reminders = json_decode(
-            file_get_contents($this->remindersFile),
-            true
-        );
-        
-        if (!isset($reminders[$userId])) {
-            $reminders[$userId] = [];
-        }
-        
-        $reminders[$userId][] = [
-            'text' => $text,
-            'date' => date('Y-m-d H:i:s'),
-        ];
-        
-        file_put_contents(
-            $this->remindersFile,
-            json_encode($reminders, JSON_PRETTY_PRINT)
-        );
-    }
-    
-    public function getReminders($userId): array {
-        $reminders = json_decode(
-            file_get_contents($this->remindersFile),
-            true
-        );
-        
-        return $reminders[$userId] ?? [];
-    }
-}
 
-$reminder = new ReminderBot();
+    $bot->answerInlineQuery($query->id, $results, cacheTime: 300);
+});
 
-$bot->commandSimple("/remind", [
-    "text" => "📝 Remind me\n\nReply with what to remind you about",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "View Reminders" => "list_reminders",
-    ]),
-]);
-
-// Handle reminder text
-if ($bot->getTextMessage() && $bot->getChatId()) {
-    $reminders = $reminder->getReminders($bot->getChatId());
-    if (count($reminders) < 10) {
-        $reminder->addReminder($bot->getChatId(), $bot->getTextMessage());
-        $bot->sendMessage($bot->getChatId(), "✅ Reminder saved!");
-    }
-}
-
-$bot->simpleCallbackResponse("list_reminders", [
-    "text" => "Your reminders:\n" . 
-              implode("\n", array_map(
-                  fn($r) => "• " . $r['text'],
-                  $reminder->getReminders($bot->getChatId())
-              )),
-]);
-
-http_response_code(200);
+$bot->poll();
 ```
 
-## Counter Bot
+## Selling with Telegram Stars
 
-Keep track of counts.
+Digital goods are paid in Telegram Stars (currency `XTR`), without a payment provider.
 
 ```php
-<?php
-require_once "botlib.php";
+$bot->command('buy', function (stdClass $message, Bot $bot): void {
+    $bot->sendInvoice(
+        chatId: $message->chat->id,
+        title: 'Pro plan',
+        description: 'One month of Pro features',
+        payload: 'pro-1m-' . $message->from->id,
+        currency: 'XTR',
+        prices: [['label' => 'Pro plan', 'amount' => 100]],
+    );
+});
 
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
+// Telegram asks for confirmation before charging: answer within 10 seconds
+$bot->onUpdate('pre_checkout_query', function (stdClass $query, Bot $bot): void {
+    $bot->answerPreCheckoutQuery($query->id, ok: str_starts_with($query->invoice_payload, 'pro-1m-'));
+});
 
-class Counter {
-    private string $file;
-    
-    public function __construct() {
-        $this->file = __DIR__ . '/counter.json';
+// The payment arrives as a service message
+$bot->onUpdate('message', function (stdClass $message, Bot $bot): void {
+    if (isset($message->successful_payment)) {
+        // store $message->successful_payment->telegram_payment_charge_id to refund it later
+        $bot->reply($message, 'Thank you! Pro is active.');
     }
-    
-    public function get($id): int {
-        $data = json_decode(file_get_contents($this->file), true) ?? [];
-        return $data[$id] ?? 0;
-    }
-    
-    public function increment($id): int {
-        $data = json_decode(file_get_contents($this->file), true) ?? [];
-        $data[$id] = ($data[$id] ?? 0) + 1;
-        file_put_contents($this->file, json_encode($data));
-        return $data[$id];
-    }
-    
-    public function reset($id): void {
-        $data = json_decode(file_get_contents($this->file), true) ?? [];
-        unset($data[$id]);
-        file_put_contents($this->file, json_encode($data));
-    }
-}
+});
 
-$counter = new Counter();
-$chatId = $bot->getChatId();
-
-$bot->commandSimple("/counter", [
-    "text" => sprintf("Counter: %d", $counter->get($chatId)),
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "➕ +1" => "count_plus",
-        "Reset" => "count_reset",
-    ]),
-]);
-
-$bot->simpleCallbackResponse("count_plus", function() use ($bot, $counter, $chatId) {
-    $count = $counter->increment($chatId);
-    return [
-        "text" => "Counter: $count",
-        "keyboard" => $bot->buildKeyboardOfInline([
-            "➕ +1" => "count_plus",
-            "Reset" => "count_reset",
-        ]),
-    ];
-}, edit: true);
-
-$bot->simpleCallbackResponse("count_reset", [
-    "text" => "Counter reset to 0",
-]);
-
-http_response_code(200);
+$bot->poll();
 ```
 
----
+Refund with `$bot->refundStarPayment($userId, $chargeId)`, and read your balance with `$bot->getMyStarBalance()`.
 
-**See also: [API Reference](API-Reference), [Keyboards and Callbacks](Keyboards-and-Callbacks)**
+## Streaming an answer
+
+For long answers (an AI assistant, a report), show the text while it is being written, then send the final message. Drafts only work in private chats.
+
+```php
+use TGbotPHP\Utilities\Formatter;
+
+$bot->fallback(function (stdClass $message, Bot $bot): void {
+    $draftId = random_int(1, PHP_INT_MAX);
+    $text = '';
+    $lastUpdate = 0.0;
+
+    foreach (generateAnswer($message->text) as $chunk) {  // your generator
+        $text .= $chunk;
+
+        // At most one draft update per second: Telegram rate-limits each chat
+        if (microtime(true) - $lastUpdate >= 1.0) {
+            $bot->sendMessageDraft($message->chat->id, $draftId, $text);
+            $lastUpdate = microtime(true);
+        }
+    }
+
+    $bot->reply($message, Formatter::escape($text));
+});
+```

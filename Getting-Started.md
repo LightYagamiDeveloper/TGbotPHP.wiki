@@ -1,251 +1,102 @@
 # Getting Started
 
-Learn how to set up TGbotPHP and create your first bot.
+## 1. Create a bot
 
-## Prerequisites
+1. Open [@BotFather](https://t.me/botfather) in Telegram and send `/newbot`.
+2. Choose a name and a username ending in `bot`.
+3. Copy the token (`123456789:AA...`). Anyone with the token controls the bot: keep it out of your code and your repository.
 
-- PHP 7.0 or higher (PHP 8.4+ recommended)
-- cURL extension enabled
-- A Telegram Bot Account
-- A web server with HTTPS support
-
-## Step 1: Create Your Bot
-
-1. Open Telegram and search for **@BotFather**
-2. Send `/newbot` command
-3. Follow the prompts to name your bot
-4. Copy the **API Token** (you'll need this)
-
-Example token: `123456789:ABCdefGHIjklmnoPQRstuvWXyz_ABCDE`
-
-## Step 2: Installation
-
-### Option A: Download Directly
-
-1. Download `botlib.php` from [GitHub](https://github.com/LightYagami28/TGbotPHP)
-2. Place it in your project directory
-3. Include it in your PHP file:
-
-```php
-<?php
-require_once "botlib.php";
-```
-
-### Option B: Using Composer
+## 2. Install
 
 ```bash
 composer require lightyagami28/tgbotphp
 ```
 
-## Step 3: Configuration
+You need PHP 8.4 or later with the `curl` and `json` extensions.
 
-### Environment Setup
+## 3. Your first bot: long polling
 
-Create a `.env` file or set environment variables:
+Long polling asks Telegram for new updates in a loop. It works anywhere, even on your laptop, without a public URL.
 
-```bash
-export TELEGRAM_BOT_TOKEN="your_token_here"
-export DEBUG_MODE="false"
-```
-
-### PHP Configuration
-
-Create `webhook.php`:
+`bot.php`:
 
 ```php
 <?php
+
 declare(strict_types=1);
 
-use TGbotPHP\botTG;
+require __DIR__ . '/vendor/autoload.php';
 
-require_once "botlib.php";
+use TGbotPHP\Framework\Bot;
+use TGbotPHP\Utilities\Formatter;
 
-// Get token from environment
-$token = getenv('TELEGRAM_BOT_TOKEN');
+$bot = new Bot(getenv('TELEGRAM_BOT_TOKEN'));
 
-if (!$token) {
-    http_response_code(500);
-    error_log('TELEGRAM_BOT_TOKEN not configured');
-    exit;
-}
+$bot->command('start', function (stdClass $message, Bot $bot): void {
+    $name = Formatter::escape($message->from->first_name);
+    $bot->reply($message, "Hello <b>$name</b>! Send me anything and I will repeat it.");
+});
 
-// Enforce HTTPS
-if (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off') {
-    http_response_code(403);
-    exit('HTTPS required');
-}
+$bot->fallback(function (stdClass $message, Bot $bot): void {
+    $bot->reply($message, Formatter::escape($message->text));
+});
 
-// Initialize bot
-$updates = file_get_contents("php://input");
-$bot = new botTG(
-    token: $token,
-    updates: $updates,
-    debug: (bool) getenv('DEBUG_MODE')
-);
-
-// Your bot logic here...
-
-http_response_code(200);
+$bot->poll();
 ```
-
-## Step 4: Set Up Webhook
-
-### Get Your Domain
-
-You need an HTTPS URL (HTTP won't work with Telegram):
-
-```
-https://your-domain.com/webhook.php
-```
-
-### Register Webhook with Telegram
-
-Using cURL:
 
 ```bash
-curl -X POST "https://api.telegram.org/bot<YOUR_TOKEN>/setWebhook" \
-  -d "url=https://your-domain.com/webhook.php"
+export TELEGRAM_BOT_TOKEN=123456789:AA...
+php bot.php
 ```
 
-Using PHP:
+Open your bot in Telegram and send `/start`.
+
+Things to notice:
+
+- Handlers receive the update payload (here the `Message`, as a `stdClass` decoded from JSON), then the bot, then data from the route.
+- `reply()` answers in the same chat, and in the same forum topic, business connection or direct messages topic.
+- Messages use HTML formatting by default. Escape what users write with `Formatter::escape()`.
+- Long polling does not work while a webhook is set. Remove it with `vendor/bin/tgbot webhook:delete`.
+
+## 4. The same bot behind a webhook
+
+With a webhook, Telegram sends each update to your HTTPS URL. Every update is a new PHP request, so it scales like any web page.
+
+`public/webhook.php`:
 
 ```php
 <?php
-$token = "your_token_here";
-$url = "https://your-domain.com/webhook.php";
 
-$ch = curl_init("https://api.telegram.org/bot{$token}/setWebhook");
-curl_setopt_array($ch, [
-    CURLOPT_POST => true,
-    CURLOPT_POSTFIELDS => ['url' => $url],
-    CURLOPT_RETURNTRANSFER => true,
-]);
+declare(strict_types=1);
 
-$response = curl_exec($ch);
-echo $response;
+require __DIR__ . '/../vendor/autoload.php';
+
+use TGbotPHP\Core\Config;
+use TGbotPHP\Framework\Bot;
+
+$bot = new Bot(new Config(
+    token: getenv('TELEGRAM_BOT_TOKEN'),
+    secretToken: getenv('TELEGRAM_SECRET_TOKEN'),
+));
+
+$bot->command('start', fn(stdClass $message, Bot $bot) => $bot->reply($message, 'Hello!'));
+
+$bot->handle();
 ```
 
-### Verify Webhook
+Generate a secret and register the webhook:
 
 ```bash
-curl "https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo"
+export TELEGRAM_SECRET_TOKEN=$(openssl rand -hex 32)
+vendor/bin/tgbot webhook:set --url=https://example.com/webhook.php --secret="$TELEGRAM_SECRET_TOKEN"
+vendor/bin/tgbot webhook:info
 ```
 
-Expected response:
-```json
-{
-  "ok": true,
-  "result": {
-    "url": "https://your-domain.com/webhook.php",
-    "has_custom_certificate": false,
-    "pending_update_count": 0
-  }
-}
-```
+`handle()` answers 403 to requests without the right secret, so only Telegram can call your bot. See [Deployment](Deployment) for the server configuration.
 
-## Step 5: Create Your First Bot
+## Next steps
 
-### Simple Echo Bot
-
-```php
-<?php
-declare(strict_types=1);
-
-use TGbotPHP\botTG;
-
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-
-if (!$token) {
-    http_response_code(500);
-    exit;
-}
-
-// Enforce HTTPS
-if (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off') {
-    http_response_code(403);
-    exit;
-}
-
-// Create bot instance
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-// Only in private chats
-if ($bot->isPrivate()) {
-    $message = $bot->getTextMessage();
-    if ($message) {
-        $bot->sendMessage(
-            chatId: $bot->getChatId(),
-            text: "You said: $message"
-        );
-    }
-}
-
-http_response_code(200);
-```
-
-### Bot with Commands
-
-```php
-<?php
-declare(strict_types=1);
-
-use TGbotPHP\botTG;
-
-require_once "botlib.php";
-
-$token = getenv('TELEGRAM_BOT_TOKEN');
-$updates = file_get_contents("php://input");
-$bot = new botTG(token: $token, updates: $updates);
-
-// Handle /start command
-$bot->commandSimple("/start", [
-    "text" => "Welcome {{message from first_name}}! 👋",
-    "keyboard" => $bot->buildKeyboardOfInline([
-        "Click me" => "button1",
-        "Help" => "help",
-    ]),
-]);
-
-// Handle /help command
-$bot->commandSimple("/help", "This bot echoes your messages!");
-
-http_response_code(200);
-```
-
-## Step 6: Test Your Bot
-
-1. Open Telegram
-2. Search for your bot's username
-3. Send `/start` command
-4. You should see your response
-
-If nothing happens:
-1. Check webhook info: `https://api.telegram.org/bot<TOKEN>/getWebhookInfo`
-2. Check server logs
-3. See [Troubleshooting](Troubleshooting) guide
-
-## Deployment Checklist
-
-Before going live:
-
-- [ ] Bot token in environment variable (not hardcoded)
-- [ ] HTTPS enforcement enabled
-- [ ] Webhook registered with Telegram
-- [ ] Error logging configured
-- [ ] Security headers added
-- [ ] Tested with real users
-- [ ] Backup and recovery plan
-
-## Next Steps
-
-- Learn about [Keyboards and Callbacks](Keyboards-and-Callbacks)
-- Explore [API Reference](API-Reference)
-- Check out [Examples](Examples)
-- Read [Security Guide](Security-Guide)
-
----
-
-**Having issues? Check [Troubleshooting](Troubleshooting) →**
+- [Handling Updates](Handling-Updates): commands with arguments, text patterns, buttons
+- [Keyboards and Callbacks](Keyboards-and-Callbacks): menus and pagination
+- [Conversations](Conversations): ask several questions in a row
+- [Examples](Examples): complete bots

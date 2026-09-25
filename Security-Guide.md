@@ -1,390 +1,117 @@
 # Security Guide
 
-Security best practices for building Telegram bots with TGbotPHP.
+## The bot token
 
-## Critical: Token Management
+Anyone with the token controls the bot: they can read its updates and send messages in its name.
 
-### ❌ NEVER Do This
+- Read it from the environment (`getenv('TELEGRAM_BOT_TOKEN')`), never write it in the code or commit it.
+- Pass it to the CLI through `TELEGRAM_BOT_TOKEN` rather than `--token=`, which ends up in the shell history.
+- `getApiUrl()` and `getFileUrl()` contain the token: never show them to users or log them.
+- If the token leaks, revoke it at once: @BotFather → `/mybots` → your bot → *API Token* → *Revoke current token*.
 
-```php
-// WRONG - Token in GET parameter
-$token = $_GET['token'];
+The library checks the shape of the token and never writes it to the debug log.
 
-// WRONG - Token hardcoded
-$token = '123456789:ABCdefGHIjklmnoPQRstuvWXyz_ABCDE';
+## Webhooks
 
-// WRONG - Token in version control
-// file: bot.php (NEVER COMMIT)
-define('TOKEN', 'your_token_here');
-```
+Anyone can send a request to your webhook URL. Without protection, they could impersonate any user.
 
-### ✅ DO This Instead
+**Use a secret token.** Telegram sends it in the `X-Telegram-Bot-Api-Secret-Token` header of each request, and `handle()` rejects the others with 403. The comparison takes constant time, so the secret cannot be guessed by measuring response times.
 
 ```php
-// CORRECT - Environment variable
-$token = getenv('TELEGRAM_BOT_TOKEN');
-
-// CORRECT - PHP 8.1+ readonly property
-readonly string $botToken = getenv('TELEGRAM_BOT_TOKEN');
-
-// CORRECT - .env file (never committed)
-// .env (in .gitignore)
-TELEGRAM_BOT_TOKEN=your_token_here
+$bot = new Bot(new Config(token: $token, secretToken: getenv('TELEGRAM_SECRET_TOKEN')));
+$bot->handle();
 ```
-
-### Setup
-
-1. Create `.env` file (add to `.gitignore`):
-```
-TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklmnoPQRstuvWXyz_ABCDE
-DEBUG_MODE=false
-```
-
-2. Load in webhook:
-```php
-<?php
-// Load .env
-$env = parse_ini_file(__DIR__ . '/.env');
-$token = $env['TELEGRAM_BOT_TOKEN'];
-```
-
-3. Or use environment variables directly:
-```php
-<?php
-$token = $_ENV['TELEGRAM_BOT_TOKEN'] ?? getenv('TELEGRAM_BOT_TOKEN');
-```
-
-## HTTPS Enforcement
-
-Telegram requires HTTPS for webhooks.
-
-### ✅ Always Enforce HTTPS
-
-```php
-<?php
-// Check HTTPS
-if (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off') {
-    http_response_code(403);
-    error_log('HTTPS required');
-    exit('HTTPS required');
-}
-```
-
-### .htaccess (Apache)
-
-```apache
-RewriteEngine On
-RewriteCond %{HTTPS} off
-RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
-```
-
-### Nginx Configuration
-
-```nginx
-server {
-    listen 443 ssl http2;
-    
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-    
-    # ... rest of config
-}
-
-server {
-    listen 80;
-    return 301 https://$server_name$request_uri;
-}
-```
-
-## Input Validation
-
-Always validate webhook data.
-
-```php
-<?php
-$updates = file_get_contents("php://input");
-
-// Validate JSON
-$decoded = json_decode($updates, true);
-if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
-    http_response_code(400);
-    error_log('Invalid JSON: ' . json_last_error_msg());
-    exit;
-}
-
-// Validate Telegram IP (optional but recommended)
-$allowedIps = [
-    '149.154.160.0/20',
-    '91.108.4.0/22',
-];
-
-$clientIp = $_SERVER['REMOTE_ADDR'];
-if (!isIpInRange($clientIp, $allowedIps)) {
-    http_response_code(403);
-    error_log("Request from unauthorized IP: $clientIp");
-    exit;
-}
-
-$bot = new botTG(token: $token, updates: $updates);
-```
-
-## Webhook Secret Token
-
-Add extra security layer (if available).
-
-### Generate Secret
-
-```php
-$secretToken = bin2hex(random_bytes(32));
-// Store in .env: TELEGRAM_SECRET_TOKEN=abc123def456...
-```
-
-### Set Webhook
 
 ```bash
-curl -X POST "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://your-domain.com/webhook.php",
-    "secret_token": "your_secret_token"
-  }'
+vendor/bin/tgbot webhook:set --url=https://example.com/webhook.php --secret="$TELEGRAM_SECRET_TOKEN"
 ```
 
-### Validate in Code
+Generate the secret with `openssl rand -hex 32`. It may contain `A-Z a-z 0-9 _ -`, up to 256 characters.
+
+**Optionally, check the IP address** as well. Telegram sends webhooks from `149.154.160.0/20` and `91.108.4.0/22`:
 
 ```php
-<?php
-$secretToken = getenv('TELEGRAM_SECRET_TOKEN');
-$headerToken = $_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'] ?? null;
+use TGbotPHP\Security\WebhookValidator;
 
-if ($secretToken && $headerToken !== $secretToken) {
+if (!WebhookValidator::isTelegramIp($_SERVER['REMOTE_ADDR'] ?? '')) {
     http_response_code(403);
-    error_log('Invalid webhook secret');
     exit;
 }
 ```
 
-## Security Headers
+Behind a reverse proxy or a CDN, `REMOTE_ADDR` is the proxy's address. Do not trust `X-Forwarded-For` unless your proxy sets it; rely on the secret token.
 
-Add HTTP security headers.
+## User input
 
-```php
-<?php
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: DENY');
-header('X-XSS-Protection: 1; mode=block');
-header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
-header('Content-Security-Policy: default-src \'none\'');
-header('Referrer-Policy: no-referrer');
-```
+Everything in an update comes from users and may be crafted.
 
-Or in .htaccess:
-
-```apache
-<IfModule mod_headers.c>
-    Header set X-Content-Type-Options "nosniff"
-    Header set X-Frame-Options "DENY"
-    Header set X-XSS-Protection "1; mode=block"
-    Header set Strict-Transport-Security "max-age=31536000"
-    Header set Content-Security-Policy "default-src 'none'"
-</IfModule>
-```
-
-## Error Handling
-
-Never expose sensitive information.
-
-### ❌ WRONG
+**Escape text in HTML messages.** Messages use HTML formatting by default. An unescaped `<` makes Telegram reject the message, and user text could add links to your messages:
 
 ```php
-// WRONG - Exposes path and token in errors
-error_reporting(E_ALL);
-ini_set('display_errors', '1');
+use TGbotPHP\Utilities\Formatter;
+
+$bot->reply($message, 'You said: ' . Formatter::escape($message->text));
 ```
 
-### ✅ CORRECT
+Use `Formatter::escapeMarkdownV2()` with MarkdownV2, or `parseMode: null` for plain text.
+
+**Check permissions for callback queries.** Clients can send any `callback_data`, not only the data of the buttons you sent. Before acting on `delete:42`, check that the user owns item 42.
+
+**Check who sent administrative commands.** A command handler runs for anyone who writes the command:
 
 ```php
-// Production
-error_reporting(E_ALL);
-ini_set('display_errors', '0');
-ini_set('log_errors', '1');
-ini_set('error_log', '/var/log/bot-errors.log');
-
-// Development
-if (getenv('DEBUG_MODE')) {
-    error_reporting(E_ALL);
-    ini_set('display_errors', '1');
-}
-```
-
-## File Path Security
-
-Prevent directory traversal attacks.
-
-### ❌ WRONG
-
-```php
-// WRONG - Can access any file on system
-$photo = $_GET['photo']; // "../../etc/passwd"
-$bot->sendMessage($chatId, photo: $photo);
-```
-
-### ✅ CORRECT
-
-```php
-// Define safe directory
-define('PHOTOS_DIR', __DIR__ . '/photos/');
-
-function getSafePhotoPath($filename) {
-    $path = realpath(PHOTOS_DIR . basename($filename));
-    
-    // Verify path is within photos directory
-    if (!$path || strpos($path, PHOTOS_DIR) !== 0) {
-        throw new Exception('Invalid file path');
+$bot->command('broadcast', function (stdClass $message, Bot $bot, string $text) use ($admins): void {
+    if (!in_array($message->from->id, $admins, true)) {
+        return;
     }
-    
-    return $path;
-}
-
-// Usage
-$photo = getSafePhotoPath($_GET['photo'] ?? 'default.png');
+    // ...
+});
 ```
 
-## Rate Limiting
+**Files.** A plain string is always sent as a `file_id` or a URL: the library only reads a local file when you wrap it in `InputFile::fromPath()`. Never pass a path built from user input to `InputFile::fromPath()` or to `downloadFile()`.
 
-Prevent spam and abuse.
+**Rate limits.** Protect expensive handlers from floods with the [rate limiter](Conversations#rate-limiting).
+
+## Mini Apps
+
+A Mini App sends `Telegram.WebApp.initData` to your server. It says who the user is, but it comes from the browser: validate it before trusting it.
+
+With the bot token:
 
 ```php
-<?php
-class RateLimiter {
-    private array $limits = [];
-    private int $window = 60; // 1 minute
-    
-    public function isAllowed($userId, $limit = 10): bool {
-        $now = time();
-        $key = "user_$userId";
-        
-        if (!isset($this->limits[$key])) {
-            $this->limits[$key] = [];
-        }
-        
-        // Remove old requests
-        $this->limits[$key] = array_filter(
-            $this->limits[$key],
-            fn($time) => $now - $time < $this->window
-        );
-        
-        if (count($this->limits[$key]) >= $limit) {
-            return false;
-        }
-        
-        $this->limits[$key][] = $now;
-        return true;
-    }
-}
+use TGbotPHP\Security\WebhookValidator;
 
-// Usage
-$limiter = new RateLimiter();
+$data = WebhookValidator::validateWebAppData($_POST['initData'] ?? '', $token, maxAge: 3600);
 
-if (!$limiter->isAllowed($bot->getChatId(), limit: 10)) {
-    $bot->sendMessage(
-        $bot->getChatId(),
-        "Too many requests. Please wait."
-    );
+if ($data === null) {
+    http_response_code(403);
     exit;
 }
+
+$user = json_decode($data['user'], true, flags: JSON_THROW_ON_ERROR);
 ```
 
-## Logging & Monitoring
-
-Log important events safely.
+Without the token, for a service that receives the data of a bot it does not own. Telegram signs the data with Ed25519, and the check needs only the bot id (requires the `sodium` extension):
 
 ```php
-<?php
-class BotLogger {
-    private string $logFile;
-    
-    public function __construct(string $logFile) {
-        $this->logFile = $logFile;
-    }
-    
-    public function log(string $event, array $data = []): void {
-        $log = sprintf(
-            "[%s] %s | User: %s | Chat: %s\n",
-            date('Y-m-d H:i:s'),
-            $event,
-            $data['user_id'] ?? 'unknown',
-            $data['chat_id'] ?? 'unknown'
-        );
-        
-        error_log($log, 3, $this->logFile);
-    }
-}
-
-$logger = new BotLogger('/var/log/telegram-bot.log');
-$logger->log('user_message', [
-    'user_id' => $bot->update?->message?->from?->id,
-    'chat_id' => $bot->getChatId(),
-]);
+$data = WebhookValidator::validateWebAppSignature($initData, botId: 123456789, maxAge: 3600);
 ```
 
-## SQL Injection (if using database)
+Pass `publicKey: WebhookValidator::WEB_APP_TEST_PUBLIC_KEY` for bots of the test environment.
 
-Always use prepared statements.
+`maxAge` rejects data older than the given number of seconds, so a stolen `initData` cannot be reused forever.
 
-```php
-<?php
-// ❌ WRONG
-$result = $db->query("SELECT * FROM users WHERE id = " . $_GET['id']);
+## Storage
 
-// ✅ CORRECT - Prepared statement
-$stmt = $db->prepare("SELECT * FROM users WHERE id = ?");
-$stmt->bind_param("i", $userId);
-$stmt->execute();
-$result = $stmt->get_result();
-```
+- `FileCache` stores values with `serialize()` but never restores objects, so a tampered cache file cannot inject objects. Its files are created readable by the bot's user only (0600). Keep the cache directory outside the web root.
+- The debug log contains messages. It is created readable by the bot's user only, replaces `secret_token` and `provider_token` with `<redacted>`, but keep it private and off in production.
 
-## XSS Prevention
+## The library itself
 
-Escape output if generating HTML/JSON.
+- TLS certificates are verified, and cURL only speaks HTTP(S) and never follows redirects.
+- `composer audit` runs in CI every day; GitHub Actions are pinned to commit SHAs; Dependabot keeps the dependencies current.
+- The Docker image runs as an unprivileged user and contains no tests, docs or development tools.
 
-```php
-<?php
-$userInput = $bot->getTextMessage();
+## Reporting a vulnerability
 
-// Safe JSON output
-header('Content-Type: application/json');
-echo json_encode(['message' => $userInput]);
-
-// Safe HTML output (if needed)
-echo htmlspecialchars($userInput, ENT_QUOTES, 'UTF-8');
-```
-
-## Deployment Checklist
-
-Before going live:
-
-- [ ] Token in environment variable
-- [ ] HTTPS enabled and enforced
-- [ ] Webhook secret token configured
-- [ ] Input validation implemented
-- [ ] Security headers added
-- [ ] Error logging configured
-- [ ] .env file in .gitignore
-- [ ] Debug mode disabled in production
-- [ ] Rate limiting implemented
-- [ ] File upload paths validated
-- [ ] SSL certificate valid and up-to-date
-- [ ] Regular backups enabled
-
-## Security Resources
-
-- [OWASP Top 10](https://owasp.org/www-project-top-ten/)
-- [PHP Security Best Practices](https://www.php.net/manual/en/security.php)
-- [Telegram Bot API Security](https://core.telegram.org/bots/api#making-requests)
-- [CWE-200: Information Exposure](https://cwe.mitre.org/data/definitions/200.html)
-
----
-
-**Report security issues privately. See [SECURITY.md](https://github.com/LightYagami28/TGbotPHP/blob/main/SECURITY.md) for details.**
+Do not open a public issue. Follow the [security policy](https://github.com/LightYagami28/TGbotPHP/blob/main/SECURITY.md).

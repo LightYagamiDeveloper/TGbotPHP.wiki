@@ -1,405 +1,177 @@
 # API Reference
 
-Complete reference for all TGbotPHP methods.
-
-## Constructor
-
-### `botTG::__construct()`
-
-Initialize a new bot instance.
+`Bot` extends `ApiClient`, which has a method for every method of the [Bot API](https://core.telegram.org/bots/api) (version 10.3). Use `ApiClient` alone when you only need to send messages, without handlers:
 
 ```php
-$bot = new botTG(
-    token: string,
-    updates: string|false = false,
-    debug: bool = false,
-    debugFile: string|false = false
-);
+use TGbotPHP\Core\ApiClient;
+use TGbotPHP\Core\Config;
+
+$api = new ApiClient(new Config(getenv('TELEGRAM_BOT_TOKEN')));
+$api->sendMessage(123456789, 'Backup finished');
 ```
 
-**Parameters:**
-- `token` (string) - Telegram Bot API token
-- `updates` (string|false) - JSON webhook update from Telegram (optional)
-- `debug` (bool) - Enable debug mode (optional)
-- `debugFile` (string|false) - Log errors to file (optional)
+## Calling methods
 
-**Example:**
+Method names are the ones of the Bot API. Required parameters are arguments, and so are the optional ones most calls use:
+
 ```php
-$bot = new botTG(
-    token: getenv('TELEGRAM_BOT_TOKEN'),
-    updates: file_get_contents('php://input'),
-    debug: false
-);
+$sent = $bot->sendMessage($chatId, '<b>Hello</b>');
+$bot->sendPhoto($chatId, 'https://example.com/cat.jpg', caption: 'A cat');
+$bot->banChatMember($chatId, $userId, untilDate: time() + 3600);
+$bot->pinChatMessage($chatId, $sent['message_id'], disableNotification: true);
 ```
 
-## Message Methods
-
-### `sendMessage()`
-
-Send a text message.
+Every other optional parameter goes in the trailing `$options` array, with the names of the Telegram documentation:
 
 ```php
-$bot->sendMessage(
-    chatId: int|string,
-    text: string = '',
-    photo: string|null = null,
-    parseMode: string = 'html',
-    keyboard: array|null = null
-): void
-```
-
-**Parameters:**
-- `chatId` - Chat ID to send message to
-- `text` - Message text (supports templates)
-- `photo` - Photo file path (optional)
-- `parseMode` - HTML or Markdown (optional)
-- `keyboard` - Keyboard markup (optional)
-
-**Example:**
-```php
-$bot->sendMessage(
-    chatId: 123456789,
-    text: "Hello {{message from first_name}}!",
-    keyboard: $bot->buildKeyboardOfInline(['Click' => 'btn1'])
-);
-```
-
-### `commandSimple()`
-
-Handle text commands.
-
-```php
-$bot->commandSimple(
-    command: string,
-    output: array|string
-): void
-```
-
-**Parameters:**
-- `command` - Command to match (e.g., "/start")
-- `output` - Response text or configuration array
-
-**Example:**
-```php
-$bot->commandSimple("/start", [
-    "text" => "Welcome!",
-    "keyboard" => $mainKeyboard,
-    "photo" => "welcome.png"
+$bot->sendMessage($chatId, 'In a topic, as a reply', options: [
+    'message_thread_id' => 5,
+    'reply_parameters' => ['message_id' => 42],
+    'protect_content' => true,
 ]);
 
-$bot->commandSimple("/help", "Use /start to begin");
+$bot->sendPoll($chatId, 'Lunch?', ['Pizza', 'Sushi'], options: ['allows_multiple_answers' => true]);
+$bot->sendLocation($chatId, 45.4642, 9.1900, options: ['live_period' => 600]);
+$bot->promoteChatMember($chatId, $userId, ['can_delete_messages' => true, 'can_pin_messages' => true]);
 ```
 
-### `simpleCallbackResponse()`
-
-Handle button clicks.
+A parameter Telegram adds in a future version works right away through `$options`. A method Telegram adds later works through `call()`:
 
 ```php
-$bot->simpleCallbackResponse(
-    callbackData: string,
-    output: array|string,
-    edit: bool = true
-): void
+$result = $bot->call('someNewMethod', ['chat_id' => $chatId]);
 ```
 
-**Parameters:**
-- `callbackData` - Callback data to match
-- `output` - Response configuration
-- `edit` - Edit existing message (true) or send new (false)
+### Parameters
 
-**Example:**
+The library encodes parameters as Telegram expects:
+
+- `null` values are not sent;
+- booleans become `true` or `false`;
+- dates (`DateTimeInterface`) become Unix timestamps, so `'until_date' => new DateTimeImmutable('+1 day')` works in `$options`, and backed enums become their value;
+- arrays and `JsonSerializable` objects (such as `InlineKeyboard`) are JSON encoded;
+- `InputFile` objects are uploaded (see [Files](#files)).
+
+### Results
+
+Methods return the `result` of Telegram's response, as PHP arrays: `$sent['message_id']`, `$me['username']`. Methods documented as returning *True* return `bool`; `getChatMemberCount()` returns `int`; `exportChatInviteLink()` returns `string`. Edit methods return the edited message, or `true` for messages sent in inline mode.
+
+The library checks the type of each result: an unexpected answer throws an `ApiException` instead of surfacing later as a `TypeError`.
+
+### Formatting
+
+`sendMessage()`, `editMessageText()` and the media methods use `parse_mode: 'HTML'` by default. Pass `parseMode: null` to send plain text, or `'MarkdownV2'`. Escape user input with `Formatter::escape()`; see [Keyboards and Callbacks](Keyboards-and-Callbacks#formatting).
+
+## Files
+
+A string is sent as it is, so it can be a `file_id` (a file already on Telegram's servers) or an HTTP URL. Wrap files to upload in `InputFile`:
+
 ```php
-$bot->simpleCallbackResponse("button1", [
-    "text" => "Button clicked!",
-    "keyboard" => $backKeyboard
-]);
+use TGbotPHP\Types\InputFile;
 
-// Send as new message instead of editing
-$bot->simpleCallbackResponse("button2", "New message", edit: false);
+$bot->sendPhoto($chatId, 'AgACAgIAAxkBAAIB...');                  // file_id: no upload
+$bot->sendPhoto($chatId, 'https://example.com/cat.jpg');          // Telegram downloads it
+$bot->sendPhoto($chatId, InputFile::fromPath('/srv/cat.jpg'));    // upload from disk
+$bot->sendDocument($chatId, InputFile::fromContents($csv, 'report.csv', 'text/csv'));
 ```
 
-## Keyboard Methods
+The library never reads a local file from a plain string, so a path coming from user input cannot leak files from your server.
 
-### `buildKeyboardOfInline()`
-
-Create inline keyboard with buttons.
+Albums and other methods with nested files work the same way; the library adds the `attach://` references:
 
 ```php
-$keyboard = $bot->buildKeyboardOfInline(
-    buttons: array<string, string>
-): array
-```
-
-**Parameters:**
-- `buttons` - Associative array of [text => callback_data]
-
-**Example:**
-```php
-$keyboard = $bot->buildKeyboardOfInline([
-    "Button 1" => "btn1",
-    "Button 2" => "btn2",
-    "Button 3" => "btn3",
+$bot->sendMediaGroup($chatId, [
+    ['type' => 'photo', 'media' => InputFile::fromPath('a.jpg'), 'caption' => 'Two photos'],
+    ['type' => 'photo', 'media' => InputFile::fromPath('b.jpg')],
 ]);
 ```
 
-### `buildKeyboardOfLinks()`
-
-Create keyboard with URL buttons.
+After an upload, reuse the `file_id` from the result instead of uploading again:
 
 ```php
-$keyboard = $bot->buildKeyboardOfLinks(
-    links: array<string, string>
-): array
+$sent = $bot->sendDocument($chatId, InputFile::fromPath('manual.pdf'));
+$fileId = $sent['document']['file_id'];
 ```
 
-**Parameters:**
-- `links` - Associative array of [text => url]
+### Downloads
 
-**Example:**
 ```php
-$keyboard = $bot->buildKeyboardOfLinks([
-    "GitHub" => "https://github.com",
-    "Telegram" => "https://telegram.org",
-]);
+$contents = $bot->downloadFile($fileId);                     // in memory, up to 20 MB
+$bot->downloadFile($fileId, '/srv/uploads/voice.ogg');       // streamed to disk
 ```
 
-### `mergeKeyboards()`
+- With a destination, the file is streamed to disk and only appears there once complete.
+- Without a destination, files over 20 MB are refused instead of filling the memory.
+- With a [local Bot API server](Configuration#local-bot-api-server), files are copied from its disk.
+- `getFileUrl($filePath)` builds the download URL. It contains the bot token: never show it to users.
 
-Merge two keyboards.
+## Errors
 
-```php
-$merged = $bot->mergeKeyboards(
-    keyboard1: array,
-    keyboard2: array
-): array
-```
+Every failure throws an exception extending `TGbotPHP\Exceptions\TelegramException`:
 
-**Example:**
-```php
-$keyboard = $bot->mergeKeyboards($inlineKeyboard, $linkKeyboard);
-```
-
-### `mergeMultipleKeyboards()`
-
-Merge multiple keyboards.
+| Exception | When |
+|---|---|
+| `ApiException` | Telegram answered with an error, or an unexpected result |
+| `TooManyRequestsException` | Flood control (429), after the retries allowed by the [retry policy](Configuration#retries) |
+| `NetworkException` | Telegram could not be reached: DNS, timeout, TLS... |
+| `InvalidTokenException` | The token is malformed |
+| `StorageException` | A cache or download file could not be written |
+| `PluginException` | A plugin was registered twice |
 
 ```php
-$merged = $bot->mergeMultipleKeyboards(
-    keyboards: array
-): array
-```
+use TGbotPHP\Exceptions\ApiException;
 
-**Example:**
-```php
-$keyboard = $bot->mergeMultipleKeyboards([
-    $keyboard1,
-    $keyboard2,
-    $keyboard3,
-]);
-```
-
-## Message Inspection
-
-### `getTextMessage()`
-
-Get text from message.
-
-```php
-$text = $bot->getTextMessage(): string|null
-```
-
-**Example:**
-```php
-$userMessage = $bot->getTextMessage();
-if ($userMessage) {
-    echo "User said: $userMessage";
+try {
+    $bot->sendMessage($chatId, 'Hi');
+} catch (ApiException $e) {
+    $e->getCode();              // Telegram's error code: 400, 403, 429...
+    $e->getMessage();           // Telegram's description: "Forbidden: bot was blocked by the user"
+    $e->getApiMethod();         // "sendMessage"
+    $e->getMigrateToChatId();   // new id when a group became a supergroup
 }
 ```
 
-### `getData()`
+Common codes:
 
-Get callback data.
+- **400** Bad Request: a wrong parameter. `isMessageNotModified()` tells an edit that changed nothing from other errors.
+- **403** Forbidden: the user blocked the bot, or the bot is not in the chat.
+- **429** Too Many Requests: slow down. `TooManyRequestsException::getRetryAfter()` says for how long.
 
-```php
-$data = $bot->getData(): string|null
-```
+Errors thrown in handlers go to [`onError()`](Middleware-and-Events#errors).
 
-**Example:**
-```php
-$buttonClicked = $bot->getData();
-```
+## Methods
 
-### `getChatId()`
+Every method of Bot API 10.3 is implemented. `tests/Unit/BotApiCoverageTest.php` checks each one against the official documentation: method name, required parameters, parameter names and result type.
 
-Get chat ID.
+| Group | Methods |
+|---|---|
+| Updates | `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
+| Bot, users & files | `getMe`, `logOut`, `close`, `getUserProfilePhotos`, `getUserChatBoosts`, `getFile`, `getFileUrl`, `downloadFile`, `getUserProfileAudios`, `setPassportDataErrors`, `setUserEmojiStatus` |
+| Messages | `sendMessage`, `forwardMessage`, `forwardMessages`, `copyMessage`, `copyMessages`, `sendPhoto`, `sendAudio`, `sendDocument`, `sendVideo`, `editMessageText`, `editMessageCaption`, `editMessageMedia`, `editMessageReplyMarkup`, `deleteMessage`, `deleteMessages`, `sendChatAction`, `approveSuggestedPost`, `declineSuggestedPost`, `editMessageChecklist`, `getUserPersonalChatMessages`, `sendChecklist`, `sendMessageDraft`, `sendRichMessage`, `sendRichMessageDraft` |
+| Media | `sendAnimation`, `sendVoice`, `sendVideoNote`, `sendMediaGroup`, `sendLivePhoto`, `sendPaidMedia` |
+| Ephemeral messages | `deleteEphemeralMessage`, `editEphemeralMessageCaption`, `editEphemeralMessageMedia`, `editEphemeralMessageReplyMarkup`, `editEphemeralMessageText` |
+| Location & polls | `sendLocation`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `sendVenue`, `sendContact`, `sendPoll`, `stopPoll`, `sendDice` |
+| Callbacks & inline | `answerCallbackQuery`, `answerInlineQuery`, `answerWebAppQuery`, `answerGuestQuery`, `savePreparedInlineMessage`, `savePreparedKeyboardButton` |
+| Chats | `getChat`, `getChatMember`, `getChatAdministrators`, `getChatMemberCount`, `leaveChat`, `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `setChatPermissions`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `exportChatInviteLink`, `createChatInviteLink`, `editChatInviteLink`, `revokeChatInviteLink`, `approveChatJoinRequest`, `declineChatJoinRequest`, `setChatStickerSet`, `deleteChatStickerSet`, `answerChatJoinRequestQuery`, `createChatSubscriptionInviteLink`, `editChatSubscriptionInviteLink`, `sendChatJoinRequestWebApp`, `setChatMemberTag` |
+| Administration | `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatAdministratorCustomTitle`, `banChatSenderChat`, `unbanChatSenderChat` |
+| Bot profile | `setMyCommands`, `getMyCommands`, `deleteMyCommands`, `setMyName`, `getMyName`, `setMyDescription`, `getMyDescription`, `setMyShortDescription`, `getMyShortDescription`, `setChatMenuButton`, `getChatMenuButton`, `setMyDefaultAdministratorRights`, `getMyDefaultAdministratorRights`, `removeMyProfilePhoto`, `setMyProfilePhoto` |
+| Forum topics | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `unpinAllForumTopicMessages`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic`, `unpinAllGeneralForumTopicMessages` |
+| Stickers | `sendSticker`, `getStickerSet`, `getCustomEmojiStickers`, `uploadStickerFile`, `createNewStickerSet`, `addStickerToSet`, `setStickerPositionInSet`, `deleteStickerFromSet`, `setStickerEmojiList`, `setStickerKeywords`, `setStickerSetTitle`, `deleteStickerSet`, `replaceStickerInSet`, `setCustomEmojiStickerSetThumbnail`, `setStickerMaskPosition`, `setStickerSetThumbnail` |
+| Reactions | `setMessageReaction`, `deleteAllMessageReactions`, `deleteMessageReaction` |
+| Payments & Stars | `sendInvoice`, `createInvoiceLink`, `answerShippingQuery`, `answerPreCheckoutQuery`, `refundStarPayment`, `getStarTransactions`, `editUserStarSubscription`, `getMyStarBalance` |
+| Gifts | `getAvailableGifts`, `getChatGifts`, `getUserGifts`, `giftPremiumSubscription`, `sendGift` |
+| Business accounts | `convertGiftToStars`, `deleteBusinessMessages`, `getBusinessAccountGifts`, `getBusinessAccountStarBalance`, `getBusinessConnection`, `readBusinessMessage`, `removeBusinessAccountProfilePhoto`, `setBusinessAccountBio`, `setBusinessAccountGiftSettings`, `setBusinessAccountName`, `setBusinessAccountProfilePhoto`, `setBusinessAccountUsername`, `transferBusinessAccountStars`, `transferGift`, `upgradeGift` |
+| Stories | `deleteStory`, `editStory`, `postStory`, `repostStory` |
+| Managed bots | `getManagedBotAccessSettings`, `getManagedBotToken`, `replaceManagedBotToken`, `setManagedBotAccessSettings` |
+| Verification | `removeChatVerification`, `removeUserVerification`, `verifyChat`, `verifyUser` |
+| Games | `sendGame`, `setGameScore`, `getGameHighScores` |
+| Anything else | `call('methodName', [...])` |
 
-```php
-$chatId = $bot->getChatId(): int|string|null
-```
+The deprecated names of 2.x still work: `kickChatMember()` calls `banChatMember()`, `pinMessage()` calls `pinChatMessage()`, `unpinMessage()` calls `unpinChatMessage()`, and `getChatMembersCount()` calls `getChatMemberCount()`.
 
-### `getMessageId()`
+A few methods accept shortcuts:
 
-Get message ID.
+- `setMyCommands(['start' => 'Start the bot'])` builds the `BotCommand` list; a scope can be given by its type: `scope: 'all_private_chats'`.
+- `setMessageReaction($chatId, $messageId, ['👍'])` accepts plain emoji.
+- `editMessageReplyMarkup($chatId, $messageId)` without a markup removes the inline keyboard.
 
-```php
-$messageId = $bot->getMessageId(): int|null
-```
-
-## Message Checking
-
-### `checkTextMessage()`
-
-Check if message matches text.
-
-```php
-$matches = $bot->checkTextMessage(
-    messageToCheck: string
-): bool
-```
-
-**Example:**
-```php
-if ($bot->checkTextMessage("hello")) {
-    $bot->sendMessage($bot->getChatId(), "Hi there!");
-}
-```
-
-### `checkCallbackQueryData()`
-
-Check if callback data matches.
-
-```php
-$matches = $bot->checkCallbackQueryData(
-    dataToCheck: string
-): bool
-```
-
-## Chat Inspection
-
-### `isPrivate()`
-
-Check if chat is private.
-
-```php
-$isPrivate = $bot->isPrivate(): bool
-```
-
-**Example:**
-```php
-if ($bot->isPrivate()) {
-    // Only respond in private chats
-}
-```
-
-## Utility Methods
-
-### `forwardMessage()`
-
-Forward message between chats.
-
-```php
-$bot->forwardMessage(
-    chatId: int|string,
-    messageId: int,
-    fromChatId: int|string
-): void
-```
-
-### `forwardMessageFromReply()`
-
-Forward from reply to message.
-
-```php
-$bot->forwardMessageFromReply(
-    chatId: int|string,
-    fromBot: bool = false
-): void
-```
-
-### `editMessage()`
-
-Edit existing message.
-
-```php
-$bot->editMessage(
-    output: array|string
-): void
-```
-
-### `checkIp()` (Static)
-
-Validate Telegram IP address.
-
-```php
-$isValid = botTG::checkIp(
-    ip: string
-): bool
-```
-
-**Example:**
-```php
-if (botTG::checkIp($_SERVER['REMOTE_ADDR'])) {
-    // Request is from Telegram
-}
-```
-
-## Output Configuration
-
-Most methods accept output as either:
-
-### String Format
-```php
-$bot->sendMessage($chatId, "Simple text");
-```
-
-### Array Format
-```php
-$bot->sendMessage($chatId, [
-    "text" => "Message text",
-    "photo" => "photo.png",
-    "keyboard" => $keyboard,
-    "parse_mode" => "html" // or "markdown"
-]);
-```
-
-## Template Variables
-
-Use these in message text:
-
-| Variable | Replaced With |
-|----------|---------------|
-| `{{message_text}}` | User's message |
-| `{{message from first_name}}` | User's first name |
-| `{{callback_data}}` | Callback button data |
-
-**Example:**
-```php
-$bot->sendMessage($chatId, "Hello {{message from first_name}}!");
-```
-
-## Error Handling
-
-All methods return `void`. Errors are logged based on debug configuration.
-
-```php
-$bot = new botTG(
-    token: $token,
-    updates: $updates,
-    debug: true,
-    debugFile: '/var/log/telegram-bot.log'
-);
-```
-
-## Return Values
-
-The `$bot->update` property contains the raw Telegram update:
-
-```php
-if ($bot->update?->message?->text) {
-    echo "Message: " . $bot->update->message->text;
-}
-```
-
----
-
-**See also: [Examples](Examples), [Security Guide](Security-Guide)**
+For the parameters of each method, see the [official documentation](https://core.telegram.org/bots/api#available-methods) or the PHPDoc of the method in your IDE.
