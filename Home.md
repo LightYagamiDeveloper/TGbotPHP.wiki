@@ -1,4 +1,4 @@
-# TGbotPHP
+
 
 TGbotPHP is a PHP library for the [Telegram Bot API](https://core.telegram.org/bots/api). It gives you a typed client for every API method and a small framework on top: routing, conversations, middleware, webhooks and long polling.
 

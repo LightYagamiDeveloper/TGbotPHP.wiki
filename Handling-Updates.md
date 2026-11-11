@@ -1,4 +1,4 @@
-# Handling Updates
+
 
 Telegram delivers everything that happens to your bot as an [update](https://core.telegram.org/bots/api#update): a message, a button press, a user joining a group, a payment... You register a handler for the updates you care about, and the bot calls it.
 

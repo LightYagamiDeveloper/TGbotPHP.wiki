@@ -1,4 +1,4 @@
-# API Reference
+
 
 `Bot` extends `ApiClient`, which has a method for every method of the [Bot API](https://core.telegram.org/bots/api) (version 10.3). Use `ApiClient` alone when you only need to send messages, without handlers:
 

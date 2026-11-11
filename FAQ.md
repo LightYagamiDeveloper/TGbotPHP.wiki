@@ -1,4 +1,4 @@
-# FAQ
+
 
 **Which PHP version do I need?**
 PHP 8.5 or later, with the `curl` and `json` extensions. The library is tested on 8.5 and the development version of 8.6.

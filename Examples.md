@@ -1,4 +1,4 @@
-# Examples
+
 
 Complete bots you can copy. Each one runs with long polling (`$bot->poll()`); replace it with `$bot->handle()` behind a webhook. The repository's [`examples/`](https://github.com/LightYagami28/TGbotPHP/tree/main/examples) directory has two more.
 

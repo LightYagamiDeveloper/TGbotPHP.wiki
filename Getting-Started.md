@@ -1,4 +1,4 @@
-# Getting Started
+
 
 ## 1. Create a bot
 

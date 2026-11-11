@@ -1,4 +1,4 @@
-# Conversations
+
 
 A conversation asks the user several questions in a row: a sign-up form, an order, a quiz. The bot keeps a **state** for each user in each chat, and routes their next message to the handler of that state.
 
