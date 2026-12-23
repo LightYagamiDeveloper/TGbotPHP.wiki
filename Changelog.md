@@ -13,7 +13,7 @@ page](https://github.com/LightYagami28/TGbotPHP/releases).
 - **Hardening**: CRLF log sanitization in webhook and long polling runners
   (`LogRedactor::safeExceptionMessage`); Windows NTFS path resolution and
   permission compatibility fixes.
-- **PHP 8.5** or later. PHP 8.4 is no longer supported.
+- **PHP 8.6** or later. PHP 8.5 is no longer supported.
 - **Security**: `handle()` answers 403 unless a webhook secret is configured
   (`TELEGRAM_SECRET_TOKEN`, `openssl rand -hex 32`). Call
   `Config::withUnauthenticatedWebhook()` to keep the previous behavior. See
@@ -21,7 +21,7 @@ page](https://github.com/LightYagami28/TGbotPHP/releases).
 
 ## 3.0.0
 
-- **PHP 8.4** or later (current releases require PHP 8.5; see Unreleased).
+- **PHP 8.4** or later (current releases require PHP 8.6; see Unreleased).
 - **All of Bot API 10.3**: 185 methods and 27 update types, checked against the
   official documentation.
 - **Fixed**: methods returning `True` or integers threw a `TypeError`; uploads
@@ -35,7 +35,7 @@ page](https://github.com/LightYagami28/TGbotPHP/releases).
   downloads; `BotTester` for testing bots offline; Ed25519 validation of Mini
   App data; the `tgbot` CLI commands.
 - **Quality**: PHPStan level 10 with strict rules, 100% line coverage,
-  end-to-end tests against the real API. Current CI runs on PHP 8.5 and 8.6.
+  end-to-end tests against the real API. Current CI runs on PHP 8.6.
 - **Breaking changes**: see [Upgrading from 2.x](Upgrading-from-2.x).
 
 ## 2.0.0
